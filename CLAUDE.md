@@ -1,0 +1,51 @@
+# Project context
+
+Semester machine learning project by a group of 4: band selection for hyperspectral terrain segmentation on the Hyper-Drive dataset.
+
+## Research questions
+1. **Main:** can a few selected bands (top 3, 5, 10) segment terrain nearly as well as all 33? Which bands?
+2. How does a U-Net do on all HSI bands compared with RGB, and with RGB + HSI?
+3. Optional: does it work in a new scenario or on HSI-Drive?
+
+## Current stage
+EDA only. Preprocessing, dataset class, U-Net, training, evaluation and band selection do not exist yet. Update this section as the project moves.
+
+## Layout
+- `data/raw/Hyper-Drive/`: dataset, ignored by git, read-only (or set `HYPERDRIVE_ROOT`)
+- `src/hyperdrive.py`: loading, mask cleaning, class grouping, alignment helpers
+- `notebooks/01` to `04`: EDA, run in order; stored without outputs
+- `reference/wavelengths.json`: band and solar wavelengths with sources
+- Later work goes in `.py` scripts. Training will run on Colab or Kaggle.
+
+## Dataset facts
+- 504 labeled frames: 7 sessions x 72. Only `05_16_23_campus` is on-road; it has almost no dirt, gravel or debris.
+- Per frame: RGB 2054x2464, VNIR (215, 407, 24), SWIR (168, 211, 9), mask (RGB-sized), 305 solar values, tags.
+- Bands 0-23 are VNIR (about 670-949 nm) and 24-32 are SWIR (about 1122-1657 nm). HSI has no blue or green.
+- 16 raw classes; we use 8 merged ones (`CLASSES` in `src/hyperdrive.py`). Raw ids 0, 14 and 16 are ignored.
+
+## Known problems
+- **Masks are JPEGs:** false ids appear at class borders, and ids above 16 exist. Use `clean_mask` before merging.
+- **Alignment:** the supplied homographies fit a close-up board. Outdoors VNIR is off by about 380 RGB pixels and SWIR by about 165. `CORRECTED` fixes the average only. A 14-frame test left a median shift of about 9 grid pixels (VNIR) and 6 (SWIR), above the 3-4 pixel target, so it probably needs improving before training. Notebook 04 measures this on more frames.
+- **Brightness:** 05_16 cubes are about 4-5x darker than 05_15, but the solar readings are not. Exposure probably changed and is not recorded.
+- **No true reflectance:** actual exposure and matching dark frames were not found. Some solar readings are saturated (65535).
+- **VNIR band order** (low to high) is inferred from the data, not confirmed.
+- **SWIR band order is unconfirmed.** Data suggests SWIR bands 3-5 are 1383, 1467 and 1657 nm, but the 2025 calibration paper hints at plain low-to-high order. Grass vs gravel/paved also pointed to bands 3-5, but on only 2 frames. Do not label SWIR bands in nm yet.
+- **SWIR fixed pattern:** some SWIR bands show a ring-shaped stain in the lower half of the image. It looks like a sensor or lens artefact.
+- **Near-copies:** `05_15_23_parcel_b` frames 8 and 66 nearly match frames in `05_15_23_parcel_b_v2`. Never put them on opposite sides of a split.
+- **Frame numbers are not in time order,** so a session cannot be split by number.
+
+## Decisions
+- Split by whole session, never by random frame.
+- Rank bands on validation data; use the test set once, at the end.
+- Permutation importance is the ranking method; PCA only shows redundancy. Correlated bands can hide each other, so group them and compare with random band sets.
+- Main lighting plan: illumination-robust normalisation (dark subtraction, then per-frame per-band standardisation). Solar correction is an experiment. Do not call either one reflectance.
+- If pixels are normalised by their own mean, use only the selected bands.
+- Do not contact the dataset authors for now.
+
+## Working rules
+- Write the code; the user runs it on the full dataset. Test only on a few frames, in a temporary folder.
+- Never modify, move or delete anything in `data/raw`.
+- Do not commit or push unless asked. Work on a branch, not `main`.
+- Keep the code simple and the file count low. Explain in plain words.
+- Say clearly what is measured, inferred or unknown.
+- Keep personal details (student IDs, emails) out of the repo.

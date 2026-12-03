@@ -1,0 +1,22 @@
+# Data stays out of git; only the empty data/raw folder is kept
+/data/*
+!/data/raw/
+/data/raw/*
+!/data/raw/.gitkeep
+
+# Results and model files
+/outputs/
+*.npy
+*.npz
+*.pt
+*.pth
+*.ckpt
+
+# Python, editors, secrets
+__pycache__/
+*.egg-info/
+.ipynb_checkpoints/
+.venv/
+.env
+.vscode/
+.claude/settings.local.json
