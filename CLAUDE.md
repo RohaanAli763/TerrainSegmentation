@@ -13,7 +13,7 @@ EDA only. Preprocessing, dataset class, U-Net, training, evaluation and band sel
 ## Layout
 - `data/raw/Hyper-Drive/`: dataset, ignored by git, read-only (or set `HYPERDRIVE_ROOT`)
 - `src/hyperdrive.py`: loading, mask cleaning, class grouping, alignment helpers
-- `notebooks/01` to `04`: EDA, run in order; stored without outputs
+- `notebooks/01` to `04`: EDA, run in order. Each ends with a `## Summary` of findings; update it when findings change.
 - `reference/wavelengths.json`: band and solar wavelengths with sources
 - Later work goes in `.py` scripts. Training will run on Colab or Kaggle.
 
