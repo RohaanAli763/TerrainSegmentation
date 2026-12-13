@@ -167,18 +167,23 @@ def supplied_matrices() -> dict:
             "swir": np.loadtxt(folder / "imec_to_rgb_homography.txt")}
 
 
-def to_grid(image: np.ndarray, camera_to_rgb: np.ndarray) -> np.ndarray:
-    """Warp one camera image onto the 256x416 grid. Uncovered pixels become 0."""
+def to_grid(image: np.ndarray, camera_to_rgb: np.ndarray, move=(0, 0)) -> np.ndarray:
+    """Warp one camera image onto the 256x416 grid. Uncovered pixels become 0.
+
+    `move` = (x, y) slides the result by that many grid pixels. To undo a shift
+    found by `measure_shift`, pass (-dx, -dy).
+    """
     sx, sy = WIDTH / (COL1 - COL0), HEIGHT / (ROW1 - ROW0)
-    rgb_to_grid = np.array([[sx, 0, (0.5 - COL0) * sx - 0.5],
-                            [0, sy, (0.5 - ROW0) * sy - 0.5],
+    rgb_to_grid = np.array([[sx, 0, (0.5 - COL0) * sx - 0.5 + move[0]],
+                            [0, sy, (0.5 - ROW0) * sy - 0.5 + move[1]],
                             [0, 0, 1]])
     return cv2.warpPerspective(image.astype(np.float32), rgb_to_grid @ camera_to_rgb,
                                (WIDTH, HEIGHT))
 
 
-def cube_to_grid(cube: np.ndarray, camera_to_rgb: np.ndarray) -> np.ndarray:
-    return np.dstack([to_grid(cube[:, :, b], camera_to_rgb) for b in range(cube.shape[2])])
+def cube_to_grid(cube: np.ndarray, camera_to_rgb: np.ndarray, move=(0, 0)) -> np.ndarray:
+    return np.dstack([to_grid(cube[:, :, b], camera_to_rgb, move)
+                      for b in range(cube.shape[2])])
 
 
 def rgb_to_grid(rgb: np.ndarray) -> np.ndarray:
