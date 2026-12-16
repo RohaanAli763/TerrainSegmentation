@@ -8,11 +8,12 @@ Semester machine learning project by a group of 4: band selection for hyperspect
 3. Optional: does it work in a new scenario or on HSI-Drive?
 
 ## Current stage
-EDA only. Preprocessing, dataset class, U-Net, training, evaluation and band selection do not exist yet. Update this section as the project moves.
+EDA done; preprocessing (`src/preprocess.py`, `PREPROCESSING.md`) and the dataset class with the session split (`src/dataset.py`) exist; the full run is done (381 of 504 frames usable). U-Net, training, evaluation and band selection do not exist yet. Update this section as the project moves.
 
 ## Layout
 - `data/raw/Hyper-Drive/`: dataset, ignored by git, read-only (or set `HYPERDRIVE_ROOT`)
 - `src/hyperdrive.py`: loading, mask cleaning, class grouping, alignment helpers
+- `src/preprocess.py`: builds `data/processed`; `src/dataset.py`: PyTorch dataset and split
 - `notebooks/01` to `04`: EDA, run in order. Each ends with a `## Summary` of findings; update it when findings change.
 - `reference/wavelengths.json`: band and solar wavelengths with sources
 - Later work goes in `.py` scripts. Training will run on Colab or Kaggle.
@@ -25,7 +26,7 @@ EDA only. Preprocessing, dataset class, U-Net, training, evaluation and band sel
 
 ## Known problems
 - **Masks are JPEGs:** false ids appear at class borders, and ids above 16 exist. Use `clean_mask` before merging.
-- **Alignment:** the supplied homographies fit a close-up board. Outdoors VNIR is off by about 380 RGB pixels and SWIR by about 165. `CORRECTED` fixes the average only. A 14-frame test left a median shift of about 9 grid pixels (VNIR) and 6 (SWIR), above the 3-4 pixel target, so it probably needs improving before training. Notebook 04 measures this on more frames.
+- **Alignment:** the supplied homographies fit a close-up board. `CORRECTED` fixes the average only. `src/preprocess.py` adds a per-frame shift, then a per-frame homography for parallax where it helps, and flags frames it cannot trust (`align_ok`). See `PREPROCESSING.md` for numbers. Objects above the ground plane can still be off.
 - **Brightness:** 05_16 cubes are about 4-5x darker than 05_15, but the solar readings are not. Exposure probably changed and is not recorded.
 - **No true reflectance:** actual exposure and matching dark frames were not found. Some solar readings are saturated (65535).
 - **VNIR band order** (low to high) is inferred from the data, not confirmed.

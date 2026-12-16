@@ -167,23 +167,30 @@ def supplied_matrices() -> dict:
             "swir": np.loadtxt(folder / "imec_to_rgb_homography.txt")}
 
 
-def to_grid(image: np.ndarray, camera_to_rgb: np.ndarray, move=(0, 0)) -> np.ndarray:
+def to_grid(image: np.ndarray, camera_to_rgb: np.ndarray, fix=None) -> np.ndarray:
     """Warp one camera image onto the 256x416 grid. Uncovered pixels become 0.
 
-    `move` = (x, y) slides the result by that many grid pixels. To undo a shift
-    found by `measure_shift`, pass (-dx, -dy).
+    `fix` is an optional 3x3 grid -> grid matrix applied after that, to undo what
+    is left over in one frame: `shift_matrix(-dx, -dy)` undoes a shift found by
+    `measure_shift`, and `refine_alignment` gives a finer one.
     """
     sx, sy = WIDTH / (COL1 - COL0), HEIGHT / (ROW1 - ROW0)
-    rgb_to_grid = np.array([[sx, 0, (0.5 - COL0) * sx - 0.5 + move[0]],
-                            [0, sy, (0.5 - ROW0) * sy - 0.5 + move[1]],
+    rgb_to_grid = np.array([[sx, 0, (0.5 - COL0) * sx - 0.5],
+                            [0, sy, (0.5 - ROW0) * sy - 0.5],
                             [0, 0, 1]])
+    if fix is not None:
+        rgb_to_grid = fix @ rgb_to_grid
     return cv2.warpPerspective(image.astype(np.float32), rgb_to_grid @ camera_to_rgb,
                                (WIDTH, HEIGHT))
 
 
-def cube_to_grid(cube: np.ndarray, camera_to_rgb: np.ndarray, move=(0, 0)) -> np.ndarray:
-    return np.dstack([to_grid(cube[:, :, b], camera_to_rgb, move)
+def cube_to_grid(cube: np.ndarray, camera_to_rgb: np.ndarray, fix=None) -> np.ndarray:
+    return np.dstack([to_grid(cube[:, :, b], camera_to_rgb, fix)
                       for b in range(cube.shape[2])])
+
+
+def shift_matrix(dx: float, dy: float) -> np.ndarray:
+    return np.array([[1, 0, dx], [0, 1, dy], [0, 0, 1]], np.float64)
 
 
 def rgb_to_grid(rgb: np.ndarray) -> np.ndarray:
@@ -195,8 +202,8 @@ def mask_to_grid(mask: np.ndarray) -> np.ndarray:
                       interpolation=cv2.INTER_NEAREST_EXACT)
 
 
-def _edges(image: np.ndarray) -> np.ndarray:
-    image = cv2.GaussianBlur(image.astype(np.float32), (0, 0), 3)
+def _edges(image: np.ndarray, blur: float = 3) -> np.ndarray:
+    image = cv2.GaussianBlur(image.astype(np.float32), (0, 0), blur)
     image = np.log(image + 1e-3 * image.max() + 1e-6)
     grad = np.hypot(cv2.Sobel(image, cv2.CV_32F, 1, 0), cv2.Sobel(image, cv2.CV_32F, 0, 1))
     return np.minimum(grad, np.percentile(grad, 97))
@@ -212,3 +219,32 @@ def measure_shift(rgb: np.ndarray, hsi: np.ndarray, max_x: int = 60,
     score = cv2.matchTemplate(_edges(hsi), patch, cv2.TM_CCOEFF_NORMED)
     _, best, _, (x, y) = cv2.minMaxLoc(score)
     return x - max_x, y - max_y, float(best)
+
+
+def edge_match(rgb: np.ndarray, hsi: np.ndarray, valid: np.ndarray) -> float:
+    """How well the edges of two grid images line up inside `valid`: 1 = perfectly,
+    near 0 = not at all (wrong alignment, or an image that is mostly noise)."""
+    a, b = _edges(rgb)[valid], _edges(hsi)[valid]
+    a, b = a - a.mean(), b - b.mean()
+    return float((a * b).sum() / np.sqrt((a * a).sum() * (b * b).sum() + 1e-12))
+
+
+def refine_alignment(rgb: np.ndarray, hsi: np.ndarray, dx: int, dy: int):
+    """Finer fix than one shift: a homography (shift + small stretch and tilt).
+
+    The cameras sit side by side, so near ground and far trees are shifted by
+    different amounts (parallax). For flat ground a homography captures this.
+    `hsi` is the grid image before any fix, (dx, dy) the shift from `measure_shift`.
+    Returns the 3x3 `fix` for `to_grid`, or None if the fit fails.
+    """
+    start = shift_matrix(dx, dy).astype(np.float32)
+    valid = (hsi > 0).astype(np.uint8)
+    stop = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 200, 1e-5)
+    try:
+        _, warp = cv2.findTransformECC(_edges(rgb, 2), _edges(hsi, 2), start,
+                                       cv2.MOTION_HOMOGRAPHY, stop, valid, 5)
+    except cv2.error:
+        return None
+    # warp maps grid points to where they are in `hsi`; the fix goes the other way
+    fix = np.linalg.inv(warp.astype(np.float64))
+    return fix / fix[2, 2]
