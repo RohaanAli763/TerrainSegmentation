@@ -8,12 +8,12 @@ Semester machine learning project by a group of 4: band selection for hyperspect
 3. Optional: does it work in a new scenario or on HSI-Drive?
 
 ## Current stage
-EDA done; preprocessing (`src/preprocess.py`, `PREPROCESSING.md`) and the dataset class with the session split (`src/dataset.py`) exist; the full run is done (381 of 504 frames usable). U-Net, training, evaluation and band selection do not exist yet. Update this section as the project moves.
+EDA done; preprocessing (`src/preprocess.py`, `PREPROCESSING.md`) and the dataset class with the session split (`src/dataset.py`) exist; the full run is done (381 of 504 frames usable). `src/train.py` has the U-Net, training and validation scoring (tested only on 8 frames, CPU); no real training run yet. Band selection does not exist yet. Update this section as the project moves.
 
 ## Layout
 - `data/raw/Hyper-Drive/`: dataset, ignored by git, read-only (or set `HYPERDRIVE_ROOT`)
 - `src/hyperdrive.py`: loading, mask cleaning, class grouping, alignment helpers
-- `src/preprocess.py`: builds `data/processed`; `src/dataset.py`: PyTorch dataset and split
+- `src/preprocess.py`: builds `data/processed`; `src/dataset.py`: PyTorch dataset and split; `src/train.py`: U-Net and training
 - `notebooks/01` to `04`: EDA, run in order. Each ends with a `## Summary` of findings; update it when findings change.
 - `reference/wavelengths.json`: band and solar wavelengths with sources
 - Later work goes in `.py` scripts. Training will run on Colab or Kaggle.
