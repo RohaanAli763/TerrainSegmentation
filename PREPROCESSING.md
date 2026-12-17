@@ -1,5 +1,8 @@
 # Preprocessing log
 
+**18 Dec 2026:** SWIR stain removal, a noise check and a better alignment check were added. See `WHAT_CHANGED.md`.
+The result tables below are from the 16 Dec version and must be updated after the next full run.
+
 What was wrong with the raw data, what we did about it, and what is still open.
 Numbers are from all 504 frames (13 Dec 2026) unless noted. "px" means pixels of the 256x416 grid.
 
@@ -10,7 +13,7 @@ python src/preprocess.py                    # all frames -> data/processed (2.8 
 python src/preprocess.py --per-session 2    # quick try on 14 frames
 ```
 
-It continues where it stopped if interrupted. The output is ignored by git, so everyone runs it once.
+It continues where it stopped if interrupted, and remakes files from an older version. The output is ignored by git, so everyone runs it once.
 
 ## What you get
 
@@ -22,9 +25,9 @@ One `<frame_id>.npz` per frame:
 | `rgb` | (256, 416, 3) uint8 | cropped to the same area |
 | `mask` | (256, 416) uint8 | 0-7 = our 8 classes, 255 = ignore |
 
-`index.csv` has one row per frame: session, alignment numbers, `align_ok`, pixels per class.
+`index.csv` has one row per frame: session, split, alignment numbers, `align_ok`, noise, `use`, pixels per class.
 
-To use it: `HyperDriveDataset` in `src/dataset.py` does all of this (only `align_ok` frames, `normalise()`, flips for train).
+To use it: `HyperDriveDataset` in `src/dataset.py` does all of this (only `use` frames, `normalise()`, flips for train).
 Pick the input with `channels`: `"hsi"`, `"rgb"`, `"rgb+hsi"` or a list of band indices. Make the loss ignore 255;
 `class_weights()` gives weights against class imbalance. `python src/dataset.py` prints frames and classes per split.
 
@@ -32,21 +35,25 @@ Pick the input with `channels`: `"hsi"`, `"rgb"`, `"rgb+hsi"` or a list of band 
 
 **1. Cameras not lined up.** The leftover shift is different in every frame, so one fixed matrix is not enough.
 We measure it per frame and undo it. VNIR bands 0-3 are used for matching because they are closest to red light.
-To know if a measurement is right, we measure RGB-VNIR, RGB-SWIR and SWIR-VNIR: if the three do not add up within 4 px, the frame gets `align_ok = False` and is left uncorrected.
+All three pairs (RGB-VNIR, RGB-SWIR, SWIR-VNIR) are matched together, with two different methods. If the two
+answers differ by more than 4 px, the frame gets `align_ok = False` and is left uncorrected (`src/align.py`).
+
+**0. SWIR stain (added 18 Dec 2026).** Every SWIR image has the same blob and rings. `clean.py` learns the pattern from the training drives and removes it before alignment.
 
 **1b. Parallax (added 16 Dec 2026).** One shift is not enough because near ground and far trees move by different amounts
 (the leftover shift changed from top to bottom of the image). After the shift, `refine_alignment` fits a homography
 (shift + small stretch, shear and tilt) per frame and camera. It is kept only if it improves the edge match and stays close
 to a plain shift (`MAX_STRETCH`, `MAX_TILT`); otherwise the plain shift is used. `index.csv` has `vnir_refined` / `swir_refined`.
-A frame is also set to `align_ok = False` if either camera's edges barely match RGB afterwards (`vnir_match` or
-`swir_match` below 0.15). This catches dark 05_16 frames whose VNIR is mostly noise but whose three shifts still added up by luck.
+`vnir_match` / `swir_match` show how well the edges fit afterwards.
 
-**2. Noisy labels.** Used the existing `clean_mask` and 8-class merge. Pixels not seen by both HSI cameras are set to 255.
+**2. Noisy labels.** Used the existing `clean_mask` and 8-class merge. Pixels not seen by both HSI cameras are set to 255, and to 0 in `hsi`.
+
+**2b. Noisy frames and duplicates (added 18 Dec 2026).** Frames where less than 70% of a typical band is real scene (`vnir_signal`, `swir_signal`) and two duplicate photos get `use = False`.
 
 **3. Brightness.** 05_15 is about 4x brighter than 05_16. `normalise()` gives every band of every frame mean 0 and std 1.
 The sunlight readings do not follow the image brightness (checked on 42 frames), so we do not use them. This is not reflectance.
 
-## Results
+## Results (16 Dec version)
 
 Full run with step 1b, 16 Dec 2026. (The first version, without 1b and the noise gate, had 421 usable frames.)
 
@@ -88,6 +95,6 @@ first version's whole-image check (VNIR 10.4 -> 2.0 px, SWIR 6.6 -> 1.0 px on 42
 - **VNIR alignment is better, not solved.** 72 of 381 usable frames (19%) are still above 4 px in the second check. We do not know how many are really off and how many are the second check failing.
 - **One homography per frame is still a flat-ground model.** Trees, vehicles and bumps stand out of that plane, so parts of a frame can still be off, most likely at class borders. Fixing that would need per-pixel (optical-flow) alignment.
 - **05_16_23_parcel_b VNIR is very noisy** (dark session): only 19 of 72 frames are usable.
-- **Split (proposed 16 Dec 2026, in `SPLITS` in `src/dataset.py`):** train = `05_15_23_parcel_b`, `_v2`, `_v3`, `05_16_23_campus`, `05_16_23_parcel_b`;
+- **Split (proposed 16 Dec 2026, in `SPLITS` in `src/clean.py`):** train = `05_15_23_parcel_b`, `_v2`, `_v3`, `05_16_23_campus`, `05_16_23_parcel_b`;
   val = `05_15_23_parcel_b_v4`; test = `05_16_23_parcel_b_v2`. Val is the richest session, so bands are ranked on it.
   Sky is 0.2% of train and dirt 0.1% of test. Agree on it as a group.

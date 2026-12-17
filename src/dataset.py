@@ -19,26 +19,17 @@ import torch
 from torch.utils.data import Dataset
 
 import hyperdrive as hd
+from clean import SPLITS
 from preprocess import normalise
 
-# Split by whole session. 05_15_23_parcel_b and _v2 share near-copies: keep them together.
-# Chosen from a 42-frame sample (16 Dec 2026): val has all 8 classes (bands are ranked
-# on it), test has paved, gravel, obstacle and sky, and train has every class (sky barely).
-# Recheck with `python src/dataset.py` after the full preprocessing run.
-SPLITS = {
-    "train": ["05_15_23_parcel_b", "05_15_23_parcel_b_v2", "05_15_23_parcel_b_v3",
-              "05_16_23_campus", "05_16_23_parcel_b"],
-    "val": ["05_15_23_parcel_b_v4"],
-    "test": ["05_16_23_parcel_b_v2"],
-}
 HSI_BANDS = 33
 DEFAULT_ROOT = hd.REPO / "data" / "processed"
 
 
 def frames(split: str, root: Path = DEFAULT_ROOT) -> pd.DataFrame:
-    """Rows of index.csv for one split, only frames with align_ok."""
+    """Rows of index.csv for one split, only frames with use = True."""
     table = pd.read_csv(Path(root) / "index.csv")
-    table = table[table["session"].isin(SPLITS[split]) & table["align_ok"]]
+    table = table[table["session"].isin(SPLITS[split]) & table["use"]]
     return table.sort_values("frame").reset_index(drop=True)
 
 

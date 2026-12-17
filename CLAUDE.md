@@ -8,12 +8,13 @@ Semester machine learning project by a group of 4: band selection for hyperspect
 3. Optional: does it work in a new scenario or on HSI-Drive?
 
 ## Current stage
-EDA done; preprocessing (`src/preprocess.py`, `PREPROCESSING.md`) and the dataset class with the session split (`src/dataset.py`) exist; the full run is done (381 of 504 frames usable). U-Net, training, evaluation and band selection do not exist yet. Update this section as the project moves.
+EDA done; preprocessing (`src/preprocess.py`, `PREPROCESSING.md`) and the dataset class with the session split (`src/dataset.py`) exist; U-Net training (`src/train.py`) exists. The full preprocessing run must be repeated after the 18 Dec cleaning changes (about 460 of 504 frames expected, see `WHAT_CHANGED.md`). Band selection does not exist yet. Update this section as the project moves.
 
 ## Layout
 - `data/raw/Hyper-Drive/`: dataset, ignored by git, read-only (or set `HYPERDRIVE_ROOT`)
 - `src/hyperdrive.py`: loading, mask cleaning, class grouping, alignment helpers
-- `src/preprocess.py`: builds `data/processed`; `src/dataset.py`: PyTorch dataset and split
+- `src/preprocess.py`: builds `data/processed`, using `src/clean.py` (SWIR stain, noise, duplicates, split) and `src/align.py` (shift per frame)
+- `src/dataset.py`: PyTorch dataset; `src/train.py`: U-Net training
 - `notebooks/01` to `04`: EDA, run in order. Each ends with a `## Summary` of findings; update it when findings change.
 - `reference/wavelengths.json`: band and solar wavelengths with sources
 - Later work goes in `.py` scripts. Training will run on Colab or Kaggle.
@@ -26,12 +27,13 @@ EDA done; preprocessing (`src/preprocess.py`, `PREPROCESSING.md`) and the datase
 
 ## Known problems
 - **Masks are JPEGs:** false ids appear at class borders, and ids above 16 exist. Use `clean_mask` before merging.
-- **Alignment:** the supplied homographies fit a close-up board. `CORRECTED` fixes the average only. `src/preprocess.py` adds a per-frame shift, then a per-frame homography for parallax where it helps, and flags frames it cannot trust (`align_ok`). See `PREPROCESSING.md` for numbers. Objects above the ground plane can still be off.
+- **Alignment:** the supplied homographies fit a close-up board. `CORRECTED` fixes the average only. `src/preprocess.py` adds a per-frame shift, then a per-frame homography for parallax where it helps, and flags frames it cannot trust (`use`). See `PREPROCESSING.md` for numbers. Objects above the ground plane can still be off.
 - **Brightness:** 05_16 cubes are about 4-5x darker than 05_15, but the solar readings are not. Exposure probably changed and is not recorded.
 - **No true reflectance:** actual exposure and matching dark frames were not found. Some solar readings are saturated (65535).
 - **VNIR band order** (low to high) is inferred from the data, not confirmed.
 - **SWIR band order is unconfirmed.** Data suggests SWIR bands 3-5 are 1383, 1467 and 1657 nm, but the 2025 calibration paper hints at plain low-to-high order. Grass vs gravel/paved also pointed to bands 3-5, but on only 2 frames. Do not label SWIR bands in nm yet.
-- **SWIR fixed pattern:** some SWIR bands show a ring-shaped stain in the lower half of the image. It looks like a sensor or lens artefact.
+- **SWIR fixed pattern:** some SWIR bands show a ring-shaped stain in the lower half of the image. It looks like a sensor or lens artefact. `src/clean.py` removes it before alignment; faint rings remain in very bright sky.
+- **VNIR noise:** dark 05_16 frames can be mostly noise. Frames under 70% real signal are not used.
 - **Near-copies:** `05_15_23_parcel_b` frames 8 and 66 nearly match frames in `05_15_23_parcel_b_v2`. Never put them on opposite sides of a split.
 - **Frame numbers are not in time order,** so a session cannot be split by number.
 
