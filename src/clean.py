@@ -1,4 +1,4 @@
-"""Cleaning steps used by preprocess.py: sensor faults, split, duplicates, labels.
+"""Cleaning steps used by preprocess.py: sensor faults, split, duplicates, bad frames, labels.
 
 Sensor faults are fixed on the raw cubes, BEFORE alignment, because they sit on fixed
 sensor pixels. After alignment they would be in a different place in every frame.
@@ -25,6 +25,14 @@ SPLIT_OF = {session: split for split, sessions in SPLITS.items() for session in 
 # Saved twice in the dataset: same RGB, VNIR and SWIR files as frames 14 and 53.
 DUPLICATES = {f"{hd.PREFIX}05_15_23_parcel_b_41", f"{hd.PREFIX}05_15_23_parcel_b_63"}
 
+# Near-copies of one close-range view (a bush right in front of the camera). Near bush and
+# far ground shift by different amounts, so one shift or homography cannot fit both: the
+# ground is still about 15 px off in VNIR after alignment (checked by eye and by mutual
+# information, 19 Dec 2026). The alignment check passes because both methods find the same
+# compromise. Not used; they are copies of one view, so little real data is lost.
+PARALLAX = {f"{hd.PREFIX}05_15_23_parcel_b_v2_{n}" for n in (6, 9, 17, 18, 19, 31, 40, 48, 55, 68)} | \
+           {f"{hd.PREFIX}05_15_23_parcel_b_{n}" for n in (8, 66)}
+
 NEAR_COPY = 0.95      # similarity of two small grey photos; above this = almost the same view
 
 
@@ -45,17 +53,17 @@ def _blur(cube: np.ndarray) -> np.ndarray:
     return cv2.GaussianBlur(cube, (0, 0), BLUR)
 
 
-def measure_sensor(frames: list[str]) -> dict:
-    """Learn the fixed SWIR pattern from many frames.
+def measure_sensor(frames: list[str], load=hd.load_swir) -> dict:
+    """Learn the fixed pattern of one camera (SWIR or VNIR) from many frames.
 
-    Each SWIR pixel is modelled as offset + gain * (blurred surroundings). Scenes change
+    Each sensor pixel is modelled as offset + gain * (blurred surroundings). Scenes change
     between frames but the pattern does not, so a line fit per pixel finds it. Bright and
     dark days are both needed to tell offset from gain. Labels are not used.
     Known limit: faint rings remain in very bright sky.
     """
     sw = sx = sy = sxx = sxy = 0
     for frame_id in frames:
-        y = hd.load_swir(frame_id).astype(np.float32)
+        y = load(frame_id).astype(np.float32)
         x = _blur(y)
         w = 1 / x.mean((0, 1)).astype(np.float64) ** 2      # so dark frames count too
         sw, sx, sy = sw + w, sx + w * x, sy + w * y
@@ -66,19 +74,30 @@ def measure_sensor(frames: list[str]) -> dict:
 
 
 def load_sensor_fix(path: Path) -> dict:
-    """Read the saved measurement, or make it from the training sessions (first run only)."""
-    if not path.exists():
-        frames = [f for f in hd.list_frames()
-                  if SPLIT_OF[hd.parse_id(f)[0]] == "train" and f not in DUPLICATES]
-        print(f"Measuring the sensor pattern on {len(frames)} training frames...", flush=True)
-        np.savez_compressed(path, **measure_sensor(frames))
-    with np.load(path) as saved:
-        return dict(saved)
+    """Read the saved measurement, or make it from the training sessions.
+
+    Remade if the file is from an older version or the training sessions changed.
+    """
+    train = sorted(SPLITS["train"])
+    if path.exists():
+        with np.load(path) as saved:
+            fix = dict(saved)
+        if "vnir_gain" in fix and fix.get("train_sessions", np.array([])).tolist() == train:
+            return fix
+    frames = [f for f in hd.list_frames()
+              if SPLIT_OF[hd.parse_id(f)[0]] == "train" and f not in DUPLICATES]
+    print(f"Measuring the sensor patterns on {len(frames)} training frames...", flush=True)
+    fix = {"train_sessions": np.array(train)}
+    for cam, load in (("swir", hd.load_swir), ("vnir", hd.load_vnir)):
+        fix |= {f"{cam}_{k}": v for k, v in measure_sensor(frames, load).items()}
+    np.savez_compressed(path, **fix)
+    return fix
 
 
-def fix_swir(cube: np.ndarray, fix: dict) -> np.ndarray:
+def fix_sensor(cube: np.ndarray, fix: dict, cam: str) -> np.ndarray:
+    """Remove the fixed pattern of camera `cam` ("swir" or "vnir") from a raw cube."""
     # Kept above 0 because 0 means "not covered by the camera" after alignment
-    return np.maximum((cube.astype(np.float32) - fix["offset"]) / fix["gain"], 1)
+    return np.maximum((cube.astype(np.float32) - fix[f"{cam}_offset"]) / fix[f"{cam}_gain"], 1)
 
 
 MIN_SIGNAL = 0.7      # below this a camera image is too noisy to learn from

@@ -1,3 +1,7 @@
+> **Note (19 Dec 2026):** this page describes the 18 Dec state. Some of it changed after an independent review:
+> the noise check no longer removes frames, a VNIR sensor pattern is also removed, 12 close-range parallax frames
+> are excluded and misaligned strips lose their labels. Final numbers (469 of 504 frames used) are in `PREPROCESSING.md`.
+
 # What changed in the data cleaning (18 Dec 2026)
 
 This branch starts from the current `main` (shift + homography alignment, dataset class, U-Net

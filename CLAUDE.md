@@ -8,12 +8,12 @@ Semester machine learning project by a group of 4: band selection for hyperspect
 3. Optional: does it work in a new scenario or on HSI-Drive?
 
 ## Current stage
-EDA done; preprocessing (`src/preprocess.py`, `PREPROCESSING.md`) and the dataset class with the session split (`src/dataset.py`) exist; U-Net training (`src/train.py`) exists. The full preprocessing run must be repeated after the 18 Dec cleaning changes (about 460 of 504 frames expected, see `WHAT_CHANGED.md`). Band selection does not exist yet. Update this section as the project moves.
+EDA done. Preprocessing is finished (19 Dec 2026): 469 of 504 frames usable; read the section "For the U-Net and band-selection work" in `PREPROCESSING.md` before training. The dataset class with the session split (`src/dataset.py`) and U-Net training (`src/train.py`) exist. Band selection does not exist yet. Update this section as the project moves.
 
 ## Layout
 - `data/raw/Hyper-Drive/`: dataset, ignored by git, read-only (or set `HYPERDRIVE_ROOT`)
 - `src/hyperdrive.py`: loading, mask cleaning, class grouping, alignment helpers
-- `src/preprocess.py`: builds `data/processed`, using `src/clean.py` (SWIR stain, noise, duplicates, split) and `src/align.py` (shift per frame)
+- `src/preprocess.py`: builds `data/processed`, using `src/clean.py` (SWIR and VNIR sensor patterns, duplicates, parallax frames, split, 6-class labels) and `src/align.py` (shift per frame, check of misaligned strips)
 - `src/dataset.py`: PyTorch dataset; `src/train.py`: U-Net training
 - `notebooks/01` to `04`: EDA, run in order. Each ends with a `## Summary` of findings; update it when findings change.
 - `reference/wavelengths.json`: band and solar wavelengths with sources
@@ -32,9 +32,11 @@ EDA done; preprocessing (`src/preprocess.py`, `PREPROCESSING.md`) and the datase
 - **No true reflectance:** actual exposure and matching dark frames were not found. Some solar readings are saturated (65535).
 - **VNIR band order** (low to high) is inferred from the data, not confirmed.
 - **SWIR band order is unconfirmed.** Data suggests SWIR bands 3-5 are 1383, 1467 and 1657 nm, but the 2025 calibration paper hints at plain low-to-high order. Grass vs gravel/paved also pointed to bands 3-5, but on only 2 frames. Do not label SWIR bands in nm yet.
-- **SWIR fixed pattern:** some SWIR bands show a ring-shaped stain in the lower half of the image. It looks like a sensor or lens artefact. `src/clean.py` removes it before alignment; faint rings remain in very bright sky.
-- **VNIR noise:** dark 05_16 frames can be mostly noise. Frames under 70% real signal are not used.
-- **Near-copies:** `05_15_23_parcel_b` frames 8 and 66 nearly match frames in `05_15_23_parcel_b_v2`. Never put them on opposite sides of a split.
+- **Fixed sensor patterns:** SWIR has a ring-shaped stain, VNIR a blotchy pattern (about 20% of the fine detail on 05_16). `src/clean.py` removes both before alignment; faint rings remain in very bright sky.
+- **VNIR noise:** dark 05_16 frames are noisier. The noise check (`clear` in `index.csv`) turned out to measure scene contrast, so it no longer removes frames; it is kept for information.
+- **Near-copies:** `05_15_23_parcel_b` frames 8 and 66 nearly match frames in `05_15_23_parcel_b_v2` (8 and 66 are now excluded with the close-range parallax frames). Never put near-copies on opposite sides of a split.
+- **Labels disagree** between near-identical photos (Grass vs Vegetation, Dirt vs Debris); `--six` in `train.py` merges these pairs.
+- **Day is visible after normalisation:** rank bands per day or on both days, not on one day only.
 - **Frame numbers are not in time order,** so a session cannot be split by number.
 
 ## Decisions

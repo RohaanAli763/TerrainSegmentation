@@ -9,6 +9,13 @@ Each item is (image, mask): image float32 (C, 256, 416), already normalised per 
 mask int64 (256, 416) with 0..7 = hd.CLASS_NAMES and 255 = ignore
 (use nn.CrossEntropyLoss(ignore_index=255)).
 
+    HyperDriveDataset("train", "hsi", six=True, border=2)   # 6 classes, ignore class borders
+
+six=True merges Grass+Vegetation and Dirt+Debris (clean.SIX_NAMES). The labels disagree
+mostly on exactly those pairs: between near-identical photos, 37% of pairs differ in 10%+
+of pixels with 8 classes and 4% with 6 (borders excluded, 19 Dec 2026). border=k ignores
+pixels within k pixels of a class border, where labels and alignment are least reliable.
+
     python src/dataset.py      # print frames and class pixels per split (check after preprocessing)
 """
 from pathlib import Path
@@ -19,7 +26,7 @@ import torch
 from torch.utils.data import Dataset
 
 import hyperdrive as hd
-from clean import SPLITS
+from clean import SIX_NAMES, SPLITS, prepare_mask
 from preprocess import normalise
 
 HSI_BANDS = 33
@@ -33,12 +40,20 @@ def frames(split: str, root: Path = DEFAULT_ROOT) -> pd.DataFrame:
     return table.sort_values("frame").reset_index(drop=True)
 
 
-def class_weights(split: str = "train", root: Path = DEFAULT_ROOT) -> torch.Tensor:
+def class_names(six: bool = False) -> list[str]:
+    return SIX_NAMES if six else hd.CLASS_NAMES
+
+
+def class_weights(split: str = "train", root: Path = DEFAULT_ROOT, six: bool = False) -> torch.Tensor:
     """Loss weights against class imbalance: 1 / sqrt(share of pixels), mean 1.
 
     A class with no pixels in the split gets weight 0.
     """
     counts = frames(split, root)[hd.CLASS_NAMES].sum().to_numpy(np.float64)
+    if six:
+        merged = np.zeros(len(SIX_NAMES))
+        np.add.at(merged, prepare_mask(np.arange(len(counts), dtype=np.uint8), True, 0), counts)
+        counts = merged
     weights = np.zeros_like(counts)
     present = counts > 0
     weights[present] = 1 / np.sqrt(counts[present] / counts.sum())
@@ -54,15 +69,18 @@ class HyperDriveDataset(Dataset):
     flip: random left-right flip (use for train only).
     in_memory: load every frame once at the start (faster epochs; train takes about 2 GB).
     limit: use only the first `limit` frames (quick tests).
+    six, border: label options, see the top of this file. Default: 8 classes, no border.
     """
 
     def __init__(self, split: str, channels="hsi", root: Path = DEFAULT_ROOT,
-                 flip: bool | None = None, in_memory: bool = False, limit: int | None = None):
+                 flip: bool | None = None, in_memory: bool = False, limit: int | None = None,
+                 six: bool = False, border: int = 0):
         self.root = Path(root)
         self.table = frames(split, self.root)
         if limit is not None:
             self.table = self.table.iloc[:limit]
         self.channels = channels
+        self.six, self.border = six, border
         self.flip = (split == "train") if flip is None else flip
         if not isinstance(channels, str):
             bands = list(channels)
@@ -99,6 +117,8 @@ class HyperDriveDataset(Dataset):
         # Same pixels for the statistics whatever the channels, so experiments compare fairly
         image = normalise(image, seen)
         mask = data["mask"]
+        if self.six or self.border:
+            mask = prepare_mask(mask, self.six, self.border)
         if self.flip and torch.rand(()) < 0.5:     # torch: differs per DataLoader worker
             image, mask = image[:, ::-1], mask[:, ::-1]
         image = torch.from_numpy(np.ascontiguousarray(image.transpose(2, 0, 1)))

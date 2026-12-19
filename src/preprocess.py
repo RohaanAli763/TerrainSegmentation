@@ -8,11 +8,14 @@ For each frame it writes <frame_id>.npz with
     rgb   (256, 416, 3)  uint8
     mask  (256, 416)     uint8     0..7 = hd.CLASS_NAMES, 255 = ignore
 and one index.csv with a row per frame: session, split, alignment numbers, pixels per
-class and `use`. Use only frames with use = True: aligned, not too noisy, no duplicates.
+class and `use`. Use only frames with use = True: aligned, not a duplicate, not in the
+close-range parallax cluster. `clear` (noise check) is kept for information only.
 
-Steps per frame: remove the fixed SWIR stain (clean.py), find one whole-image shift per
+Steps per frame: remove the fixed sensor patterns of SWIR and VNIR (clean.py), find one whole-image shift per
 camera and confirm it (align.py), then, where it is clearly better, a finer homography
-that also follows parallax (find_fix).
+that also follows parallax (find_fix). Three SWIR bands are moved by a fixed fraction of a
+pixel (BAND_SHIFT). Last, horizontal strips that are still clearly off lose their labels
+(align.off_rows; their count is `off_rows` in index.csv).
 
 The values are camera counts. Nothing is normalised here, so that different
 normalisations can be compared later without rebuilding the cache: call normalise()
@@ -34,6 +37,9 @@ import hyperdrive as hd
 SWIR_SCALE = 8        # raw SWIR reaches about 201,000; float16 stops at 65,504
 MAX_STRETCH = 0.15    # largest stretch or shear of the finer fix that we still believe
 MAX_TILT = 3e-4       # perspective part of the finer fix (about 12% at the image edge)
+# Some SWIR bands sit a little higher than the others on the sensor, the same on both days
+# (measured 19 Dec 2026 on all usable frames). Rows to move each band down, in grid pixels.
+BAND_SHIFT = {"swir": {3: 1.4, 4: 0.9, 5: 0.35}}
 
 
 def find_fix(red: np.ndarray, grid: np.ndarray, cam: str, dx: int, dy: int):
@@ -65,7 +71,8 @@ def find_fix(red: np.ndarray, grid: np.ndarray, cam: str, dx: int, dy: int):
 def process(frame_id: str, sensor: dict):
     rgb = hd.rgb_to_grid(hd.load_rgb(frame_id))
     red = rgb[:, :, 0].astype(np.float32)
-    cubes = {"vnir": hd.load_vnir(frame_id), "swir": clean.fix_swir(hd.load_swir(frame_id), sensor)}
+    cubes = {"vnir": clean.fix_sensor(hd.load_vnir(frame_id), sensor, "vnir"),
+             "swir": clean.fix_sensor(hd.load_swir(frame_id), sensor, "swir")}
     grids = {cam: hd.cube_to_grid(cube, hd.CORRECTED[cam]) for cam, cube in cubes.items()}
     info = align.find_moves(rgb, grids["vnir"], grids["swir"])
 
@@ -81,21 +88,31 @@ def process(frame_id: str, sensor: dict):
     for cam, cube in cubes.items():
         fix = fixes[cam] if info["align_ok"] else None
         grids[cam] = hd.cube_to_grid(cube, hd.CORRECTED[cam], fix)
+        for band, down in BAND_SHIFT.get(cam, {}).items():
+            move = np.float32([[1, 0, 0], [0, 1, down]])
+            grids[cam][:, :, band] = cv2.warpAffine(np.ascontiguousarray(grids[cam][:, :, band]), move, (hd.WIDTH, hd.HEIGHT))
         covered &= hd.to_grid(np.ones(cube.shape[:2]), hd.CORRECTED[cam], fix) > 0.999
 
     mask = hd.mask_to_grid(hd.merge_classes(hd.clean_mask(hd.load_mask(frame_id))))
     mask[~covered] = hd.IGNORE      # no label where a camera sees nothing
     for cam in grids:               # pixels at the edge of the view are part black: remove
         grids[cam][~covered] = 0
+    off = align.off_rows(rgb, grids["vnir"], grids["swir"], covered) if info["align_ok"] \
+        else np.zeros(hd.HEIGHT, bool)
+    mask[off] = hd.IGNORE           # strips still clearly misaligned: no labels there
 
     hsi = np.dstack([grids["vnir"], grids["swir"] / SWIR_SCALE]).astype(np.float16)
     session = hd.parse_id(frame_id)[0]
     row = {"frame": frame_id, "session": session, "split": clean.SPLIT_OF[session]} | info
     row["vnir_signal"] = round(clean.signal_share(grids["vnir"]), 3)
     row["swir_signal"] = round(clean.signal_share(grids["swir"]), 3)
+    # Information only, not a reason to drop a frame: on 05_16 it mostly measures scene
+    # contrast, and dropping test frames by HSI quality would favour HSI over RGB.
     row["clear"] = min(row["vnir_signal"], row["swir_signal"]) >= clean.MIN_SIGNAL
     row["duplicate"] = frame_id in clean.DUPLICATES
-    row["use"] = row["align_ok"] and row["clear"] and not row["duplicate"]
+    row["parallax"] = frame_id in clean.PARALLAX
+    row["use"] = row["align_ok"] and not row["duplicate"] and not row["parallax"]
+    row["off_rows"] = int(off.sum())
     row["white_rgb"] = round(float((rgb >= 250).all(2).mean()), 3)      # overexposed share
     row |= {name: int((mask == i).sum()) for i, name in enumerate(hd.CLASS_NAMES)}
     row["ignore"] = int((mask == hd.IGNORE).sum())
@@ -151,7 +168,7 @@ def main():
     index = args.out / "index.csv"
     sensor = clean.load_sensor_fix(args.out / "sensor_fix.npz")
     rows = pd.read_csv(index).to_dict("records") if index.exists() else []
-    if rows and "vnir_signal" not in rows[0]:
+    if rows and "off_rows" not in rows[0]:
         print("Found frames from an older version; making all frames again.")
         rows = []
     done = {r["frame"] for r in rows if (args.out / f"{r['frame']}.npz").exists()}
@@ -170,8 +187,8 @@ def main():
     table = pd.DataFrame(rows)
     print(f"\nWrote {len(table)} frames to {args.out}")
     print("\nUsable frames per session, and why the others are not used:")
-    why = np.select([table["use"], table["duplicate"], ~table["align_ok"]],
-                    ["usable", "duplicate", "not aligned"], "too noisy")
+    why = np.select([table["use"], table["duplicate"], table["parallax"]],
+                    ["usable", "duplicate", "parallax"], "not aligned")
     print(pd.crosstab([table["split"], table["session"]], why).to_string())
     print(f"total usable: {int(table['use'].sum())} of {len(table)}")
     ok = table[table["use"]]

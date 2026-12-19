@@ -70,3 +70,46 @@ def find_moves(rgb: np.ndarray, vnir: np.ndarray, swir: np.ndarray) -> dict:
     return {"vnir_dx": int(v1[0]), "vnir_dy": int(v1[1]), "vnir_diff": round(float(vnir_diff), 1),
             "swir_dx": int(s1[0]), "swir_dy": int(s1[1]), "swir_diff": round(float(swir_diff), 1),
             "align_ok": bool(max(vnir_diff, swir_diff) <= MAX_DIFF)}
+
+
+STRIP, STEP = 64, 32      # rows per strip and step for the local check
+MAX_LOCAL = 6             # grid pixels; a strip further off than this loses its labels
+LOCAL_AGREE = 2.5         # grid pixels; how far the two local answers may be apart
+
+
+def _edges(image: np.ndarray, blur: float) -> np.ndarray:
+    image = cv2.GaussianBlur(image.astype(np.float32), (0, 0), blur)
+    image = np.log(np.maximum(image, 0) + 1e-3 * image.max() + 1e-6)
+    return np.hypot(cv2.Sobel(image, cv2.CV_32F, 1, 0), cv2.Sobel(image, cv2.CV_32F, 0, 1))
+
+
+def _offset(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    window = cv2.createHanningWindow(a.shape[::-1], cv2.CV_32F)
+    return np.array(cv2.phaseCorrelate(a, b, window)[0])
+
+
+def off_rows(rgb: np.ndarray, vnir: np.ndarray, swir: np.ndarray, seen: np.ndarray) -> np.ndarray:
+    """Rows where VNIR or SWIR is still clearly off the photo after alignment.
+
+    One shift or homography per frame cannot follow everything: the ground near the robot
+    can sit a few pixels away from the rest (parallax, or the cameras firing at slightly
+    different moments). Each horizontal strip is matched again on its own, with two
+    different features. Where both agree that a camera is more than MAX_LOCAL pixels off,
+    the strip's rows are returned so their labels can be ignored.
+    """
+    red, gray = rgb[:, :, 0], rgb.mean(2)
+    pairs = [((_edges(red, 1.5), _edges(cube[:, :, :4].mean(2), 1.5)),
+              (_edges(gray, 2.5), _edges(cube.mean(2), 2.5))) for cube in (vnir, swir)]
+    bad = np.zeros(rgb.shape[0], bool)
+    cols = slice(16, rgb.shape[1] - 16)
+    for top in range(0, rgb.shape[0] - STRIP + 1, STEP):
+        rows = slice(top, top + STRIP)
+        if seen[rows, cols].mean() < 0.9:
+            continue
+        for first, second in pairs:
+            one = _offset(first[0][rows, cols], first[1][rows, cols])
+            two = _offset(second[0][rows, cols], second[1][rows, cols])
+            agree = np.hypot(*(one - two)) < LOCAL_AGREE
+            if agree and min(np.hypot(*one), np.hypot(*two)) > MAX_LOCAL:
+                bad[rows] = True
+    return bad
