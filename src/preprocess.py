@@ -7,16 +7,19 @@ For each frame it writes <frame_id>.npz with
     hsi   (256, 416, 33) float16   bands 0-23 VNIR, 24-32 SWIR
     rgb   (256, 416, 3)  uint8
     mask  (256, 416)     uint8     0..7 = hd.CLASS_NAMES, 255 = ignore
-and one index.csv with a row per frame: session, alignment numbers, pixels per class.
-Train only on frames with align_ok = True; the others could not be aligned reliably.
+and one index.csv with a row per frame: session, split, alignment numbers, pixels per
+class and `use`. Use only frames with use = True: aligned, not a duplicate, not in the
+close-range parallax cluster. `clear` (noise check) is kept for information only.
 
-Alignment per frame: first one whole-image shift per camera (find_moves), then, where
-it is clearly better, a finer homography that also follows parallax (find_fix).
+Steps per frame: remove the fixed sensor patterns of SWIR and VNIR (clean.py), find one whole-image shift per
+camera and confirm it (align.py), then, where it is clearly better, a finer homography
+that also follows parallax (find_fix). Three SWIR bands are moved by a fixed fraction of a
+pixel (BAND_SHIFT). Last, horizontal strips that are still clearly off lose their labels
+(align.off_rows; their count is `off_rows` in index.csv).
 
-The values are raw camera counts. Nothing is normalised here, so that different
+The values are camera counts. Nothing is normalised here, so that different
 normalisations can be compared later without rebuilding the cache: call normalise()
-when loading. SWIR is divided
-by SWIR_SCALE only so that it fits in float16.
+when loading. SWIR is divided by SWIR_SCALE only so that it fits in float16.
 
 Never writes to data/raw. Frames that already have a file are skipped.
 """
@@ -27,32 +30,16 @@ import cv2
 import numpy as np
 import pandas as pd
 
+import align
+import clean
 import hyperdrive as hd
 
 SWIR_SCALE = 8        # raw SWIR reaches about 201,000; float16 stops at 65,504
-MAX_GAP = 4           # grid pixels; how far the three shifts may be from adding up
 MAX_STRETCH = 0.15    # largest stretch or shear of the finer fix that we still believe
 MAX_TILT = 3e-4       # perspective part of the finer fix (about 12% at the image edge)
-MIN_MATCH = 0.15      # edge_match below this: the image is too noisy to trust
-
-
-def find_moves(red: np.ndarray, vnir: np.ndarray, swir: np.ndarray):
-    """Leftover shift of both cubes in this frame, with a check that it is right.
-
-    Shifts are measured for RGB-VNIR, RGB-SWIR and SWIR-VNIR. Going RGB -> SWIR -> VNIR
-    must give the same answer as RGB -> VNIR. If it does (within MAX_GAP), all three are
-    very likely right. If not, we cannot tell which one is wrong, so the frame is flagged.
-
-    VNIR bands 0-3 are used against RGB because they are the closest to red light.
-    """
-    vnir_mean, swir_mean = vnir.mean(2), swir.mean(2)
-    vx, vy, vnir_score = hd.measure_shift(red, vnir[:, :, :4].mean(2))
-    sx, sy, swir_score = hd.measure_shift(red, swir_mean)
-    cx, cy, _ = hd.measure_shift(swir_mean, vnir_mean)
-    gap = float(np.hypot(sx + cx - vx, sy + cy - vy))
-    return {"vnir_dx": vx, "vnir_dy": vy, "vnir_score": round(vnir_score, 3),
-            "swir_dx": sx, "swir_dy": sy, "swir_score": round(swir_score, 3),
-            "gap": round(gap, 1), "align_ok": gap <= MAX_GAP}
+# Some SWIR bands sit a little higher than the others on the sensor, the same on both days
+# (measured 19 Dec 2026 on all usable frames). Rows to move each band down, in grid pixels.
+BAND_SHIFT = {"swir": {3: 1.4, 4: 0.9, 5: 0.35}}
 
 
 def find_fix(red: np.ndarray, grid: np.ndarray, cam: str, dx: int, dy: int):
@@ -81,12 +68,13 @@ def find_fix(red: np.ndarray, grid: np.ndarray, cam: str, dx: int, dy: int):
     return shift, False, round(match("shift"), 3)
 
 
-def process(frame_id: str):
+def process(frame_id: str, sensor: dict):
     rgb = hd.rgb_to_grid(hd.load_rgb(frame_id))
     red = rgb[:, :, 0].astype(np.float32)
-    cubes = {"vnir": hd.load_vnir(frame_id), "swir": hd.load_swir(frame_id)}
+    cubes = {"vnir": clean.fix_sensor(hd.load_vnir(frame_id), sensor, "vnir"),
+             "swir": clean.fix_sensor(hd.load_swir(frame_id), sensor, "swir")}
     grids = {cam: hd.cube_to_grid(cube, hd.CORRECTED[cam]) for cam, cube in cubes.items()}
-    info = find_moves(rgb[:, :, 0], grids["vnir"], grids["swir"])
+    info = align.find_moves(rgb, grids["vnir"], grids["swir"])
 
     fixes = {}
     for cam in cubes:
@@ -95,20 +83,37 @@ def process(frame_id: str):
                 red, grids[cam], cam, info[f"{cam}_dx"], info[f"{cam}_dy"])
         else:
             fixes[cam], info[f"{cam}_refined"], info[f"{cam}_match"] = None, False, None
-    # The shifts can add up by luck when an image is mostly noise (dark 05_16 frames)
-    info["align_ok"] = info["align_ok"] and min(info["vnir_match"], info["swir_match"]) >= MIN_MATCH
 
     covered = np.ones((hd.HEIGHT, hd.WIDTH), bool)
     for cam, cube in cubes.items():
         fix = fixes[cam] if info["align_ok"] else None
         grids[cam] = hd.cube_to_grid(cube, hd.CORRECTED[cam], fix)
+        for band, down in BAND_SHIFT.get(cam, {}).items():
+            move = np.float32([[1, 0, 0], [0, 1, down]])
+            grids[cam][:, :, band] = cv2.warpAffine(np.ascontiguousarray(grids[cam][:, :, band]), move, (hd.WIDTH, hd.HEIGHT))
         covered &= hd.to_grid(np.ones(cube.shape[:2]), hd.CORRECTED[cam], fix) > 0.999
 
     mask = hd.mask_to_grid(hd.merge_classes(hd.clean_mask(hd.load_mask(frame_id))))
     mask[~covered] = hd.IGNORE      # no label where a camera sees nothing
+    for cam in grids:               # pixels at the edge of the view are part black: remove
+        grids[cam][~covered] = 0
+    off = align.off_rows(rgb, grids["vnir"], grids["swir"], covered) if info["align_ok"] \
+        else np.zeros(hd.HEIGHT, bool)
+    mask[off] = hd.IGNORE           # strips still clearly misaligned: no labels there
 
     hsi = np.dstack([grids["vnir"], grids["swir"] / SWIR_SCALE]).astype(np.float16)
-    row = {"frame": frame_id, "session": hd.parse_id(frame_id)[0]} | info
+    session = hd.parse_id(frame_id)[0]
+    row = {"frame": frame_id, "session": session, "split": clean.SPLIT_OF[session]} | info
+    row["vnir_signal"] = round(clean.signal_share(grids["vnir"]), 3)
+    row["swir_signal"] = round(clean.signal_share(grids["swir"]), 3)
+    # Information only, not a reason to drop a frame: on 05_16 it mostly measures scene
+    # contrast, and dropping test frames by HSI quality would favour HSI over RGB.
+    row["clear"] = min(row["vnir_signal"], row["swir_signal"]) >= clean.MIN_SIGNAL
+    row["duplicate"] = frame_id in clean.DUPLICATES
+    row["parallax"] = frame_id in clean.PARALLAX
+    row["use"] = row["align_ok"] and not row["duplicate"] and not row["parallax"]
+    row["off_rows"] = int(off.sum())
+    row["white_rgb"] = round(float((rgb >= 250).all(2).mean()), 3)      # overexposed share
     row |= {name: int((mask == i).sum()) for i, name in enumerate(hd.CLASS_NAMES)}
     row["ignore"] = int((mask == hd.IGNORE).sum())
     return hsi, rgb, mask, row
@@ -130,6 +135,28 @@ def normalise(image: np.ndarray, seen: np.ndarray | None = None) -> np.ndarray:
     return x
 
 
+def report_near_copies(out: Path, table: pd.DataFrame):
+    """Compare all photos: are near-copies split apart, and do their labels agree?"""
+    table = table[table["use"]].reset_index(drop=True)
+    cached = [np.load(out / f"{f}.npz") for f in table["frame"]]
+    thumbs = np.stack([clean.thumbnail(c["rgb"]) for c in cached])
+    first, second = np.nonzero(np.triu(thumbs @ thumbs.T > clean.NEAR_COPY, 1))
+    split = table["split"].to_numpy()
+    leaks = split[first] != split[second]
+    print(f"\nNear-copies: {len(first)} pairs, {leaks.sum()} of them across different splits")
+    for i, j in zip(first[leaks][:10], second[leaks][:10]):
+        print(f"  {table['frame'][i]} ({split[i]})  {table['frame'][j]} ({split[j]})")
+    for name, six in (("8 classes", False), ("6 classes", True)):
+        differ = []
+        for i, j in zip(first, second):
+            a, b = (clean.prepare_mask(cached[k]["mask"], six, border=0) for k in (i, j))
+            both = (a != hd.IGNORE) & (b != hd.IGNORE)
+            differ.append((a[both] != b[both]).mean())
+        if differ:
+            print(f"  label difference with {name}: median {np.median(differ):.1%}, "
+                  f"{np.mean(np.array(differ) >= 0.1):.0%} of pairs differ in 10%+ of pixels")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--out", type=Path, default=hd.REPO / "data" / "processed")
@@ -139,14 +166,18 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
 
     index = args.out / "index.csv"
+    sensor = clean.load_sensor_fix(args.out / "sensor_fix.npz")
     rows = pd.read_csv(index).to_dict("records") if index.exists() else []
+    if rows and "off_rows" not in rows[0]:
+        print("Found frames from an older version; making all frames again.")
+        rows = []
     done = {r["frame"] for r in rows if (args.out / f"{r['frame']}.npz").exists()}
     rows = [r for r in rows if r["frame"] in done]
 
     frames = hd.list_frames(args.per_session)
     for n, frame_id in enumerate(frames, 1):
         if frame_id not in done:
-            hsi, rgb, mask, row = process(frame_id)
+            hsi, rgb, mask, row = process(frame_id, sensor)
             np.savez_compressed(args.out / f"{frame_id}.npz", hsi=hsi, rgb=rgb, mask=mask)
             rows.append(row)
             pd.DataFrame(rows).to_csv(index, index=False)
@@ -155,15 +186,18 @@ def main():
 
     table = pd.DataFrame(rows)
     print(f"\nWrote {len(table)} frames to {args.out}")
-    print("\nAlignment per session (ok = the three shifts add up, use only these frames):")
-    print(table.groupby("session")["align_ok"].agg(ok="sum", frames="size").to_string())
-    print(f"total ok: {int(table['align_ok'].sum())} of {len(table)}")
-    ok = table[table["align_ok"]]
-    print(f"finer fix used on ok frames: VNIR {int(ok['vnir_refined'].sum())}, "
+    print("\nUsable frames per session, and why the others are not used:")
+    why = np.select([table["use"], table["duplicate"], table["parallax"]],
+                    ["usable", "duplicate", "parallax"], "not aligned")
+    print(pd.crosstab([table["split"], table["session"]], why).to_string())
+    print(f"total usable: {int(table['use'].sum())} of {len(table)}")
+    ok = table[table["use"]]
+    print(f"finer fix used on usable frames: VNIR {int(ok['vnir_refined'].sum())}, "
           f"SWIR {int(ok['swir_refined'].sum())} of {len(ok)}")
     print("\nShare of labeled pixels per session (%):")
-    counts = table.groupby("session")[hd.CLASS_NAMES].sum()
+    counts = ok.groupby(["split", "session"])[hd.CLASS_NAMES].sum()
     print((100 * counts.div(counts.sum(axis=1), axis=0)).round(1).to_string())
+    report_near_copies(args.out, table)
 
 
 if __name__ == "__main__":

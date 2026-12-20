@@ -2,7 +2,15 @@
 
 Which spectral bands matter for terrain segmentation? We use the [Hyper-Drive](https://river-lab.github.io/hyper_drive_data/) dataset (RGB + hyperspectral images from an off-road robot) to test whether a few selected bands can do nearly as well as all 33.
 
-**Current stage:** exploring the data (EDA). No preprocessing or models yet.
+**Current stage:** EDA and preprocessing are done (see `PREPROCESSING.md`). U-Net training exists (`src/train.py`); band selection is next.
+
+## Preprocessed data
+
+```bash
+python src/preprocess.py     # about 15 minutes, writes data/processed (2.8 GB)
+```
+
+Or copy a teammate's `data/processed` folder. Details and how to load it: `PREPROCESSING.md`.
 
 ## Setup (once)
 
@@ -45,6 +53,9 @@ Do not use the Hugging Face copy: it has a different format. The dataset is igno
 | Path | Purpose |
 |---|---|
 | `src/hyperdrive.py` | Loading code shared by the notebooks |
+| `src/preprocess.py`, `src/clean.py`, `src/align.py` | Build the aligned, cleaned training data |
+| `src/dataset.py`, `src/train.py` | PyTorch dataset and U-Net training |
+| `PREPROCESSING.md` | What preprocessing does, results, what is still open |
 | `reference/wavelengths.json` | Band and solar wavelengths, with sources |
 | `CLAUDE.md` | Project context for Claude Code |
 
