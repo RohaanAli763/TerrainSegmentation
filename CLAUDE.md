@@ -8,7 +8,7 @@ Semester machine learning project by a group of 4: band selection for hyperspect
 3. Optional: does it work in a new scenario or on HSI-Drive?
 
 ## Current stage
-EDA done. Preprocessing is finished (19 Dec 2026): 469 of 504 frames usable; read the section "For the U-Net and band-selection work" in `PREPROCESSING.md` before training. The dataset class with the session split (`src/dataset.py`) and U-Net training (`src/train.py`) exist. Band selection does not exist yet. Update this section as the project moves.
+EDA done. Preprocessing is finished (19 Dec 2026): 469 of 504 frames usable; read the section "For the U-Net and band-selection work" in `PREPROCESSING.md` before training. The dataset class with the session split (`src/dataset.py`) and U-Net training (`src/train.py`) exist. Band selection is done (24 Dec 2026): baselines, RGB against hyperspectral, and band subsets of 3, 5 and 10 are trained and scored on validation and test. Code, scores and the report are in `experiments/band_selection/`; read its `README.md` first. Update this section as the project moves.
 
 ## Layout
 - `data/raw/Hyper-Drive/`: dataset, ignored by git, read-only (or set `HYPERDRIVE_ROOT`)
@@ -41,7 +41,7 @@ EDA done. Preprocessing is finished (19 Dec 2026): 469 of 504 frames usable; rea
 
 ## Decisions
 - Split by whole session, never by random frame.
-- Rank bands on validation data; use the test set once, at the end.
+- Bands were ranked on the training frames (not validation, as first planned), so validation stayed untouched for comparing band sets. The test set has now been scored; do not tune anything against it.
 - Permutation importance is the ranking method; PCA only shows redundancy. Correlated bands can hide each other, so group them and compare with random band sets.
 - Main lighting plan: illumination-robust normalisation (dark subtraction, then per-frame per-band standardisation). Solar correction is an experiment. Do not call either one reflectance.
 - If pixels are normalised by their own mean, use only the selected bands.
