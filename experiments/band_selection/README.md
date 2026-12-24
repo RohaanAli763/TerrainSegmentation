@@ -59,7 +59,9 @@ sh run_bands.sh                        # 33 band-subset runs, about 7 hours
 
 Band numbers: 0 to 23 are VNIR, 24 to 32 are SWIR. A band list such as `4,5,24` is passed to `fast.py` as the channels argument.
 
-The scripts were moved here from a working folder outside the repo and their paths were changed to match. They pass a syntax check but have not been re-run from this location.
+The scripts were moved here from a working folder outside the repo and their paths were changed to match. Checked from this location: a one-epoch run of `fast.py` works, and `eval_test.py` reproduces a saved test score exactly. `rank.py` and the two shell scripts were not re-run here.
+
+`rank.py` and `eval_test.py` need the trained weights (`run_*.pt`) in this folder, and `eval_test.py` rewrites `test_results.json` from whatever weights it finds. Without the weights, do not run them: the saved JSON files already hold the results.
 
 ## Cautions
 
